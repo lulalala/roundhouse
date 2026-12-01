@@ -416,10 +416,12 @@ pub(super) fn version_is_consumed<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool 
 /// missing skipped (lobsters pins `to: "./vendor/assets/stylesheets/tom-select.css"`, which no load path holds).
 fn digest_pins(pins: &mut Vec<crate::app::ImportmapPin>, paths: &BTreeMap<String, String>) {
     pins.retain_mut(|pin| {
-        let Some(logical) = pin.path.strip_prefix("/assets/") else { return true };
+        let Some(rest) = pin.path.strip_prefix("/assets/") else { return true };
+        let cut = rest.find(['?', '#']).unwrap_or(rest.len());
+        let (logical, suffix) = rest.split_at(cut);
         match paths.get(logical) {
             Some(digested) => {
-                pin.path = format!("/assets/{digested}");
+                pin.path = format!("/assets/{digested}{suffix}");
                 true
             }
             // Not every unresolved pin is missing: a gem's own assets (turbo-rails' `turbo.min.js`) are not in this table.
@@ -454,11 +456,11 @@ pub(super) fn ingest<V: Vfs + ?Sized>(
     let importmap = app.gem_lock.as_ref().is_some_and(|lock| lock.has("importmap-rails"));
     let assets = app_assets(vfs, dir, importmap)?;
     let paths = digested_paths(&assets, &version);
-    if paths.is_empty() {
-        return Ok(());
-    }
     if let Some(map) = app.importmap.as_mut() {
         digest_pins(&mut map.pins, &paths);
+    }
+    if paths.is_empty() {
+        return Ok(());
     }
     // tailwindcss-rails layouts use `stylesheet_link_tag :app`, which Propshaft
     // resolves to the compiled `builds/tailwind.css` logical name.

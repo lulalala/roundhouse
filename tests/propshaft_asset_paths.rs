@@ -243,7 +243,7 @@ fn importmap_pins_resolve_to_digested_paths() {
         .write("vendor/assets/stylesheets/tom-select.css", "a{}\n")
         .write(
             "config/importmap.rb",
-            "pin \"application\"\npin \"autosize\", to: \"autosize.js\"\npin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"\npin \"tom-select\", to: \"./vendor/assets/stylesheets/tom-select.css\"\n",
+            "pin \"application\"\npin \"autosize\", to: \"autosize.js\"\npin \"versioned\", to: \"autosize.js?v=1\"\npin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"\npin \"tom-select\", to: \"./vendor/assets/stylesheets/tom-select.css\"\n",
         )
         .run_ruby(
             r#"
@@ -252,6 +252,7 @@ digest = ->(body) { Digest::SHA1.hexdigest(body + "1.0")[0, 8] }
 expected = [
   { name: "application", path: "/assets/application-#{digest.("console.log('app');\n")}.js" },
   { name: "autosize", path: "/assets/autosize-#{digest.("console.log('autosize');\n")}.js" },
+  { name: "versioned", path: "/assets/autosize-#{digest.("console.log('autosize');\n")}.js?v=1" },
   { name: "@hotwired/turbo-rails", path: "/assets/turbo.min.js" },
 ]
 raise Importmap.pins.inspect unless Importmap.pins == expected
