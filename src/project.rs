@@ -13889,7 +13889,7 @@ const RAILS_JS: &str = "app/assets/javascripts";
 ///     tree that cannot build its assets at all because one pin is
 ///     unresolvable); naming it keeps the gap readable to whoever unpacks
 ///     the archive, which a silent drop would not.
-fn apply_makefile_asset_list(files: &mut [(String, String)], app: &App) {
+fn apply_makefile_asset_list(files: &mut Vec<(String, String)>, app: &App) {
     const BLOG_LIST: &str = "ASSET_JS := $(ASSETS)/turbo.min.js \\\n\
                              \x20           $(ASSETS)/stimulus.min.js \\\n\
                              \x20           $(ASSETS)/stimulus-loading.js \\\n\
@@ -13925,9 +13925,9 @@ fn apply_makefile_asset_list(files: &mut [(String, String)], app: &App) {
     for rel in &rels {
         if has(&format!("app/javascript/{rel}")) || has(&format!("vendor/javascript/{rel}")) {
             targets.push(rel.clone());
-        } else if let Some(source) = propshaft_digested_js_source(app, rel, &has) {
+        } else if let Some(compiled) = propshaft_compiled_js(app, rel) {
             targets.push(rel.clone());
-            digested.push((rel.clone(), source));
+            digested.push((rel.clone(), compiled));
         } else if let Some((_, gem, gem_dir)) = GEM_JS_BUNDLES.iter().find(|(file, _, _)| file == rel) {
             targets.push(rel.clone());
             gems.push((rel.clone(), (*gem).to_string(), (*gem_dir).to_string()));
@@ -13961,7 +13961,7 @@ fn apply_makefile_asset_list(files: &mut [(String, String)], app: &App) {
 
     let mut rules = digested
         .iter()
-        .map(|(file, source)| format!("$(ASSETS)/{file}: {source}\n\t@mkdir -p $(dir $@)\n\tcp $< $@"))
+        .map(|(file, _)| format!("$(ASSETS)/{file}: app/assets/builds/{file}\n\t@mkdir -p $(dir $@)\n\tcp $< $@"))
         .chain(gems.iter().map(|(file, gem, gem_dir)| {
             format!(
                 "$(ASSETS)/{file}:\n\
@@ -14002,6 +14002,13 @@ fn apply_makefile_asset_list(files: &mut [(String, String)], app: &App) {
         }
     }
 
+    // Not a copy of app/javascript: ingest rewrote its RAILS_ASSET_URL calls, and `make clean` empties static/.
+    for (file, compiled) in digested {
+        let path = format!("app/assets/builds/{file}");
+        if !files.iter().any(|(p, _)| p == &path) {
+            files.push((path, compiled));
+        }
+    }
     apply_makefile_asset_blocks(files, BLOG_LIST, &list, &rules);
 
     // The rules above shell out to `bundle exec ruby -e ...find_by_name`,
@@ -14029,20 +14036,12 @@ fn apply_makefile_asset_list(files: &mut [(String, String)], app: &App) {
     apply_gemfile_asset_group(files, &names);
 }
 
-/// The app source a Propshaft-digested pin (`controllers/index-ee64e1f1.js`)
-/// was fingerprinted from, when ingest digested it and the emit carries it.
-fn propshaft_digested_js_source(app: &App, rel: &str, has: &dyn Fn(&str) -> bool) -> Option<String> {
-    if !app.binary_assets.iter().any(|(path, _)| path.strip_prefix("static/assets/") == Some(rel)) {
-        return None;
-    }
-    let (stem, digest) = rel.strip_suffix(".js")?.rsplit_once('-')?;
-    if digest.len() != 8 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    ["app/javascript", "vendor/javascript"]
+/// The bytes ingest compiled for a Propshaft-fingerprinted pin (`controllers/index-ee64e1f1.js`).
+fn propshaft_compiled_js(app: &App, rel: &str) -> Option<String> {
+    app.binary_assets
         .iter()
-        .map(|root| format!("{root}/{stem}.js"))
-        .find(|source| has(source))
+        .find(|(path, _)| path.strip_prefix("static/assets/") == Some(rel))
+        .and_then(|(_, bytes)| String::from_utf8(bytes.clone()).ok())
 }
 
 /// De-blog the scaffold Makefile's `ASSET_CSS` list, and drop the
@@ -17469,7 +17468,7 @@ mod tests {
                 })
                 .collect(),
         });
-        app.binary_assets.push(("static/assets/controllers/index-ee64e1f1.js".into(), Vec::new()));
+        app.binary_assets.push(("static/assets/controllers/index-ee64e1f1.js".into(), b"import '/assets/x-1.js'\n".to_vec()));
         let mut files = vec![
             ("Makefile".to_string(), makefile),
             ("Gemfile".to_string(), gemfile),
@@ -17508,11 +17507,15 @@ mod tests {
         // (make would stop on it) or dropped silently.
         assert!(!mk.contains("$(ASSETS)/nowhere.js"), "unsourceable pin was listed");
         assert!(mk.contains("NOT BUILT — `nowhere.js`"), "unsourceable pin went unnamed:\n{mk}");
-        // A Propshaft-digested pin is built from the source it was fingerprinted from.
+        // A Propshaft-digested pin is built from the bytes ingest compiled, shipped beside the app's builds.
         assert!(mk.contains("$(ASSETS)/controllers/index-ee64e1f1.js \\"), "digested pin not listed:\n{mk}");
         assert!(
-            mk.contains("$(ASSETS)/controllers/index-ee64e1f1.js: app/javascript/controllers/index.js\n"),
+            mk.contains("$(ASSETS)/controllers/index-ee64e1f1.js: app/assets/builds/controllers/index-ee64e1f1.js\n"),
             "digested pin has no rule:\n{mk}"
+        );
+        assert!(
+            files.iter().any(|(p, c)| p == "app/assets/builds/controllers/index-ee64e1f1.js" && c == "import '/assets/x-1.js'\n"),
+            "compiled bytes not shipped"
         );
         // A digest-shaped pin ingest did not digest stays unsourced.
         assert!(mk.contains("NOT BUILT — `stale-0123abcd.js`"), "undigested pin was sourced:\n{mk}");
