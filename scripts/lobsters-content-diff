@@ -329,6 +329,8 @@ RULES = [
     why: "\"stop accepting comments in N minutes\" ticks between the two replays" },
   { name: "timestamp-value", kind: :mask,
     why: "title=/datetime= instants differ by the gap between replays — digits are masked, the FORMAT is not" },
+  { name: "csp-nonce", kind: :mask,
+    why: "the Content-Security-Policy nonce is drawn fresh for every response" },
   { name: "totp-secret", kind: :mask,
     why: "a 2FA enrolment draws a fresh random secret: the otpauth URI's secret= and the QR code drawn from it are masked, the page around them is not" },
   { name: "mini-profiler", kind: :known,
@@ -426,7 +428,11 @@ def normalize!(toks, counts, fold_known, fold_profiler = false)
         when "content"
           if name_attr == "csrf-token"
             pair[1] = "«csrf»"; counts["csrf-token"] += 1
+          elsif name_attr == "csp-nonce"
+            pair[1] = "«nonce»"; counts["csp-nonce"] += 1
           end
+        when "nonce"
+          pair[1] = "«nonce»"; counts["csp-nonce"] += 1
         when "value"
           if name_attr == "authenticity_token"
             pair[1] = "«csrf»"; counts["csrf-token"] += 1

@@ -2456,7 +2456,11 @@ fn redirect_literal(node: &Node<'_>) -> Option<(String, u16, bool)> {
             }
         }
     }
-    Some((location?, status, path_option))
+    // Rails' Redirect roots a relative path (`redirect("~%{user}/threads")`) at the script name before it adds the
+    // request's host; a path with no leading slash would otherwise read as relative to the request's own path.
+    let location = location?;
+    let location = if location.starts_with('/') || location.contains("://") { location } else { format!("/{location}") };
+    Some((location, status, path_option))
 }
 
 /// `redirect { |params, request| "/path" }` when the block returns a
