@@ -4863,6 +4863,19 @@ fn baked_propshaft_name(app: &App, rel: &str) -> Option<String> {
     })
 }
 
+/// The app's own JS at the fingerprinted names its import map pins: the build-site assets dir holds it under the
+/// logical names only, and an archive carries no `binary_assets`.
+fn bake_fingerprinted_js(files: &mut Vec<(String, String)>, app: &App) {
+    for (path, bytes) in &app.binary_assets {
+        if !(path.starts_with("static/assets/") && path.ends_with(".js")) || files.iter().any(|(p, _)| p == path) {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            files.push((path.clone(), text.to_string()));
+        }
+    }
+}
+
 fn ensure_static_assets(
     mut files: Vec<(String, String)>,
     target: BuildTarget,
@@ -4906,6 +4919,7 @@ fn ensure_static_assets(
         // its fingerprint.
         place_baked_stylesheet(&mut files, app, &rel, &content);
     }
+    bake_fingerprinted_js(&mut files, app);
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files
 }
@@ -13906,10 +13920,14 @@ fn apply_makefile_asset_list(files: &mut [(String, String)], app: &App) {
 
     let mut targets: Vec<String> = Vec::new();
     let mut gems: Vec<(String, String, String)> = Vec::new();
+    let mut digested: Vec<(String, String)> = Vec::new();
     let mut unsourced: Vec<String> = Vec::new();
     for rel in &rels {
         if has(&format!("app/javascript/{rel}")) || has(&format!("vendor/javascript/{rel}")) {
             targets.push(rel.clone());
+        } else if let Some(source) = propshaft_digested_js_source(app, rel, &has) {
+            targets.push(rel.clone());
+            digested.push((rel.clone(), source));
         } else if let Some((_, gem, gem_dir)) = GEM_JS_BUNDLES.iter().find(|(file, _, _)| file == rel) {
             targets.push(rel.clone());
             gems.push((rel.clone(), (*gem).to_string(), (*gem_dir).to_string()));
@@ -13941,15 +13959,16 @@ fn apply_makefile_asset_list(files: &mut [(String, String)], app: &App) {
         list.push_str(&joined);
     }
 
-    let mut rules = gems
+    let mut rules = digested
         .iter()
-        .map(|(file, gem, gem_dir)| {
+        .map(|(file, source)| format!("$(ASSETS)/{file}: {source}\n\t@mkdir -p $(dir $@)\n\tcp $< $@"))
+        .chain(gems.iter().map(|(file, gem, gem_dir)| {
             format!(
                 "$(ASSETS)/{file}:\n\
                  \t@mkdir -p $(dir $@)\n\
                  \tcp \"$$(bundle exec ruby -e 'puts Gem::Specification.find_by_name(%q({gem})).gem_dir')/{gem_dir}/{file}\" $@"
             )
-        })
+        }))
         .collect::<Vec<_>>()
         .join("\n\n");
 
@@ -14008,6 +14027,22 @@ fn apply_makefile_asset_list(files: &mut [(String, String)], app: &App) {
         }
     }
     apply_gemfile_asset_group(files, &names);
+}
+
+/// The app source a Propshaft-digested pin (`controllers/index-ee64e1f1.js`)
+/// was fingerprinted from, when ingest digested it and the emit carries it.
+fn propshaft_digested_js_source(app: &App, rel: &str, has: &dyn Fn(&str) -> bool) -> Option<String> {
+    if !app.binary_assets.iter().any(|(path, _)| path.strip_prefix("static/assets/") == Some(rel)) {
+        return None;
+    }
+    let (stem, digest) = rel.strip_suffix(".js")?.rsplit_once('-')?;
+    if digest.len() != 8 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    ["app/javascript", "vendor/javascript"]
+        .iter()
+        .map(|root| format!("{root}/{stem}.js"))
+        .find(|source| has(source))
 }
 
 /// De-blog the scaffold Makefile's `ASSET_CSS` list, and drop the
@@ -17419,12 +17454,14 @@ mod tests {
         // levels down, and two gem bundles the blog never pins.
         let mut app = App::new();
         app.importmap = Some(crate::app::Importmap {
-            pins: ["/assets/application.js",
+            pins: ["/assets/controllers/index-ee64e1f1.js",
+                   "/assets/application.js",
                    "/assets/lib/autocomplete/custom_elements/suggestion_option.js",
                    "/assets/trix.esm.min.js",
                    "/assets/actioncable.esm.js",
                    "/assets/actiontext.js",
-                   "/assets/nowhere.js"]
+                   "/assets/nowhere.js",
+                   "/assets/stale-0123abcd.js"]
                 .iter()
                 .map(|p| crate::app::ImportmapPin {
                     name: p.to_string(),
@@ -17432,10 +17469,13 @@ mod tests {
                 })
                 .collect(),
         });
+        app.binary_assets.push(("static/assets/controllers/index-ee64e1f1.js".into(), Vec::new()));
         let mut files = vec![
             ("Makefile".to_string(), makefile),
             ("Gemfile".to_string(), gemfile),
             ("app/javascript/application.js".to_string(), String::new()),
+            ("app/javascript/controllers/index.js".to_string(), String::new()),
+            ("app/javascript/stale.js".to_string(), String::new()),
             (
                 "app/javascript/lib/autocomplete/custom_elements/suggestion_option.js".to_string(),
                 String::new(),
@@ -17468,6 +17508,14 @@ mod tests {
         // (make would stop on it) or dropped silently.
         assert!(!mk.contains("$(ASSETS)/nowhere.js"), "unsourceable pin was listed");
         assert!(mk.contains("NOT BUILT — `nowhere.js`"), "unsourceable pin went unnamed:\n{mk}");
+        // A Propshaft-digested pin is built from the source it was fingerprinted from.
+        assert!(mk.contains("$(ASSETS)/controllers/index-ee64e1f1.js \\"), "digested pin not listed:\n{mk}");
+        assert!(
+            mk.contains("$(ASSETS)/controllers/index-ee64e1f1.js: app/javascript/controllers/index.js\n"),
+            "digested pin has no rule:\n{mk}"
+        );
+        // A digest-shaped pin ingest did not digest stays unsourced.
+        assert!(mk.contains("NOT BUILT — `stale-0123abcd.js`"), "undigested pin was sourced:\n{mk}");
     }
 
     /// An app with no Tailwind gets neither the build rule nor the npm
@@ -17502,6 +17550,17 @@ mod tests {
         apply_makefile_stylesheet_list(&mut files, &tw);
         assert!(files[0].1.contains("$(ASSETS)/tailwind.css: app/assets/tailwind.css"));
         assert!(files[0].1.contains("node_modules/.installed:\n"));
+    }
+
+    #[test]
+    fn baked_js_lands_at_the_fingerprinted_pin() {
+        let mut app = App::new();
+        app.binary_assets.push(("static/assets/controllers/index-ee64e1f1.js".into(), b"import 'x'\n".to_vec()));
+        app.binary_assets.push(("static/assets/logo-12345678.png".into(), vec![0x89, 0x50]));
+        let mut files = vec![("static/assets/controllers/index.js".to_string(), "import 'x'\n".to_string())];
+        bake_fingerprinted_js(&mut files, &app);
+        assert!(files.iter().any(|(p, c)| p == "static/assets/controllers/index-ee64e1f1.js" && c == "import 'x'\n"));
+        assert!(!files.iter().any(|(p, _)| p.ends_with(".png")));
     }
 
     #[test]
