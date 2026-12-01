@@ -4908,6 +4908,14 @@ fn ensure_static_assets(
     }
     let mut injected: Vec<(String, String)> = Vec::new();
     collect_asset_files(&dir, &dir, &mut injected);
+    bake_static_assets(&mut files, app, injected);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
+}
+
+fn bake_static_assets(files: &mut Vec<(String, String)>, app: &App, injected: Vec<(String, String)>) {
+    // Before the stylesheets: a baked one's new fingerprint is rewritten into every file already here, this JS too.
+    bake_fingerprinted_js(files, app);
     for (rel, content) in injected {
         let path = format!("static/assets/{rel}");
         if !files.iter().any(|(p, _)| p == &path) {
@@ -4917,11 +4925,8 @@ fn ensure_static_assets(
         // the digest of these bytes, not of the unbuilt source Propshaft
         // hashed at ingest, or the archive serves CSS that does not match
         // its fingerprint.
-        place_baked_stylesheet(&mut files, app, &rel, &content);
+        place_baked_stylesheet(files, app, &rel, &content);
     }
-    bake_fingerprinted_js(&mut files, app);
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    files
 }
 
 /// Recursively gather UTF-8 files under `dir` as `(relpath_from_root, content)`.
@@ -17598,6 +17603,19 @@ mod tests {
         let ruby = &files.iter().find(|(path, _)| path == "config/application.rb").unwrap().1;
         assert!(ruby.contains(&format!("/assets/{digested}")));
         assert!(!ruby.contains("be38fee9"));
+    }
+
+    #[test]
+    fn baked_js_reads_the_baked_stylesheet_fingerprint() {
+        let mut app = App::new();
+        app.binary_assets.push(("static/assets/tailwind-be38fee9.css".into(), b"source".to_vec()));
+        app.binary_assets.push(("static/assets/theme-0a1b2c3d.js".into(), b"load('/assets/tailwind-be38fee9.css')\n".to_vec()));
+        let css = "compiled-tailwind {}\n";
+        let mut files = Vec::new();
+        bake_static_assets(&mut files, &app, vec![("tailwind.css".to_string(), css.to_string())]);
+        let digested = format!("tailwind-{}.css", propshaft_content_digest(css));
+        let js = &files.iter().find(|(path, _)| path == "static/assets/theme-0a1b2c3d.js").unwrap().1;
+        assert_eq!(js, &format!("load('/assets/{digested}')\n"));
     }
 
     /// Both dispatchers reset the app's `CurrentAttributes` subclass.
