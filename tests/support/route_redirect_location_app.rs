@@ -12,7 +12,7 @@ pub fn app() -> emit_and_run::Overlay {
         .edit(
             "config/routes.rb",
             "  root \"articles#index\"\n",
-            "  root \"articles#index\"\n  get \"/u\", to: redirect(\"/articles\")\n  get \"/legacy/:id\", to: redirect(\"/articles/%{id}\", status: 302)\n  get \"/posts\", to: redirect(path: \"/articles\")\n  get \"/outside\", to: redirect(\"https://other.test/landing\")\n  get \"/threads/:user\", to: redirect(\"~%{user}/threads\", status: 301)\n",
+            "  root \"articles#index\"\n  get \"/u\", to: redirect(\"/articles\")\n  get \"/legacy/:id\", to: redirect(\"/articles/%{id}\", status: 302)\n  get \"/posts\", to: redirect(path: \"/articles\")\n  get \"/outside\", to: redirect(\"https://other.test/landing\")\n  get \"/threads/:user\", to: redirect(\"~%{user}/threads\", status: 301)\n  get \"/next\", to: redirect(\"login?next=https://auth.example\")\n",
         )
         .write(
             TEST,
@@ -33,6 +33,8 @@ class RouteRedirectsControllerTest < ActionDispatch::IntegrationTest
     get "/threads/test"
     assert_response 301
     assert_equal "http://www.example.com/~test/threads", response.location
+    get "/next"
+    assert_equal "http://www.example.com/login?next=https://auth.example", response.location
   end
 end
 "#,
