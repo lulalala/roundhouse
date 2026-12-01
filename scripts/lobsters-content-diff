@@ -333,6 +333,8 @@ RULES = [
     why: "the Content-Security-Policy nonce is drawn fresh for every response" },
   { name: "totp-secret", kind: :mask,
     why: "a 2FA enrolment draws a fresh random secret: the otpauth URI's secret= and the QR code drawn from it are masked, the page around them is not" },
+  { name: "profiler-ids", kind: :mask,
+    why: "the mini-profiler panel names each request's profile by a random id: data-current-id and data-ids are masked, the panel's other attributes are not" },
   { name: "mini-profiler", kind: :known,
     why: "the Spinel tree's rack-mini-profiler package injects its panel tag for a moderator; the CRuby tree loads the gem without its middleware" },
   { name: "asset-prefix", kind: :known,
@@ -433,6 +435,10 @@ def normalize!(toks, counts, fold_known, fold_profiler = false)
           end
         when "nonce"
           pair[1] = "«nonce»"; counts["csp-nonce"] += 1
+        when "data-current-id", "data-ids"
+          if t.name == "script" && t.attrs.assoc("id")&.last == "mini-profiler"
+            pair[1] = "«profile»"; counts["profiler-ids"] += 1
+          end
         when "value"
           if name_attr == "authenticity_token"
             pair[1] = "«csrf»"; counts["csrf-token"] += 1
