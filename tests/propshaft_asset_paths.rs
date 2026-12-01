@@ -246,7 +246,7 @@ fn importmap_pins_resolve_to_digested_paths() {
             "pin \"application\"\npin \"autosize\", to: \"autosize.js\"\npin \"versioned\", to: \"autosize.js?v=1\"\npin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"\npin \"tom-select\", to: \"./vendor/assets/stylesheets/tom-select.css\"\n",
         )
         .run_ruby(
-            r#"
+            r##"
 require "digest"
 digest = ->(body) { Digest::SHA1.hexdigest(body + "1.0")[0, 8] }
 expected = [
@@ -256,9 +256,12 @@ expected = [
   { name: "@hotwired/turbo-rails", path: "/assets/turbo.min.js" },
 ]
 raise Importmap.pins.inspect unless Importmap.pins == expected
+json = Rails.application.importmap_json
+expected.each { |pin| raise json unless json.include?(%("#{pin[:name]}": "#{pin[:path]}")) }
+raise json if json.include?("tom-select")
 raise "not served" unless File.exist?("static" + expected[0][:path])
 puts "importmap pins resolve through Propshaft"
-"#,
+"##,
         )
         .assert_passes();
 }

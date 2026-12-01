@@ -458,6 +458,16 @@ pub(super) fn ingest<V: Vfs + ?Sized>(
     let paths = digested_paths(&assets, &version);
     if let Some(map) = app.importmap.as_mut() {
         digest_pins(&mut map.pins, &paths);
+        // Importmap ingest wrote `importmap_json` from the pins as written, which a CSP hash reads; the page renders the
+        // digested pins, so the body is written again from them.
+        if let Some(rails) = app.rails_application.as_mut() {
+            rails.methods.retain(|m| m.name.as_str() != "importmap_json");
+            if let Some(method) = super::app::importmap_json_method(&map.pins)
+                && let Ok(mut synth) = crate::runtime_src::parse_methods(&method)
+            {
+                rails.methods.append(&mut synth);
+            }
+        }
     }
     if paths.is_empty() {
         return Ok(());
