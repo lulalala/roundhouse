@@ -356,7 +356,7 @@ fn compile(logical: &str, bytes: &[u8], paths: &BTreeMap<String, String>) -> Vec
         .into_bytes()
 }
 
-fn app_assets<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult<BTreeMap<String, Vec<u8>>> {
+fn app_assets<V: Vfs + ?Sized>(vfs: &V, dir: &Path, importmap: bool) -> IngestResult<BTreeMap<String, Vec<u8>>> {
     let mut assets = BTreeMap::new();
     for base in ["app/assets", "lib/assets", "vendor/assets"] {
         let base = dir.join(base);
@@ -375,6 +375,19 @@ fn app_assets<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult<BTreeMap<Str
             }
         }
     }
+    // importmap-rails' engine adds the app's two JavaScript directories, each a root of its own.
+    if importmap {
+        for base in ["app/javascript", "vendor/javascript"] {
+            let root = dir.join(base);
+            if vfs.is_dir(&root) {
+                let mut scripts = BTreeMap::new();
+                collect(vfs, &root, &root, &mut scripts)?;
+                for (logical, bytes) in scripts {
+                    assets.entry(logical).or_insert(bytes);
+                }
+            }
+        }
+    }
     // A mounted engine's directories its own initializer adds to the paths, each a root of its own as Propshaft reads one.
     for root in super::engine_config::asset_dirs() {
         if vfs.is_dir(&root) {
@@ -390,11 +403,29 @@ fn app_assets<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult<BTreeMap<Str
 }
 
 pub(super) fn version_is_consumed<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
-    vfs.read_to_string(&dir.join("Gemfile.lock"))
-        .ok()
-        .is_some_and(|text| crate::gems::Lockfile::parse(&text).has("propshaft"))
+    let Some(lock) = vfs.read_to_string(&dir.join("Gemfile.lock")).ok().map(|text| crate::gems::Lockfile::parse(&text))
+    else {
+        return false;
+    };
+    lock.has("propshaft")
         && read_version(vfs, dir).is_ok()
-        && app_assets(vfs, dir).is_ok_and(|assets| !assets.is_empty())
+        && app_assets(vfs, dir, lock.has("importmap-rails")).is_ok_and(|assets| !assets.is_empty())
+}
+
+/// importmap-rails' `resolve_asset_paths`: each pin's path through Propshaft's `path_to_asset`, a pin whose asset is
+/// missing skipped (lobsters pins `to: "./vendor/assets/stylesheets/tom-select.css"`, which no load path holds).
+fn digest_pins(pins: &mut Vec<crate::app::ImportmapPin>, paths: &BTreeMap<String, String>) {
+    pins.retain_mut(|pin| {
+        let Some(logical) = pin.path.strip_prefix("/assets/") else { return true };
+        match paths.get(logical) {
+            Some(digested) => {
+                pin.path = format!("/assets/{digested}");
+                true
+            }
+            // Not every unresolved pin is missing: a gem's own assets (turbo-rails' `turbo.min.js`) are not in this table.
+            None => !(logical.starts_with("./") || logical.starts_with("../")),
+        }
+    });
 }
 
 fn ruby_string(value: &str) -> String {
@@ -420,10 +451,14 @@ pub(super) fn ingest<V: Vfs + ?Sized>(
             return Ok(());
         }
     };
-    let assets = app_assets(vfs, dir)?;
+    let importmap = app.gem_lock.as_ref().is_some_and(|lock| lock.has("importmap-rails"));
+    let assets = app_assets(vfs, dir, importmap)?;
     let paths = digested_paths(&assets, &version);
     if paths.is_empty() {
         return Ok(());
+    }
+    if let Some(map) = app.importmap.as_mut() {
+        digest_pins(&mut map.pins, &paths);
     }
     // tailwindcss-rails layouts use `stylesheet_link_tag :app`, which Propshaft
     // resolves to the compiled `builds/tailwind.css` logical name.
