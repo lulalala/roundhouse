@@ -171,14 +171,17 @@ pub(super) fn prepare<V: crate::vfs::Vfs + ?Sized>(vfs: &V, dirs: &[std::path::P
         let names: HashSet<String> = wanted.iter().filter_map(|p| p.rsplit("::").next().map(str::to_string)).collect();
         // The written path a full one is, and whether it is that path itself rather than one nested under another
         // module, which a loop written inside that module would read instead.
-        let written = |full: &str| -> Option<(String, bool)> {
-            wanted.iter().find_map(|w| {
-                if full == w {
-                    Some((w.clone(), true))
-                } else {
-                    full.ends_with(&format!("::{w}")).then(|| (w.clone(), false))
-                }
-            })
+        let written = |full: &str| -> Vec<(String, bool)> {
+            wanted
+                .iter()
+                .filter_map(|w| {
+                    if full == w {
+                        Some((w.clone(), true))
+                    } else {
+                        full.ends_with(&format!("::{w}")).then(|| (w.clone(), false))
+                    }
+                })
+                .collect()
         };
         for (_, text) in files.iter().filter(|(_, t)| names.iter().any(|n| has(t, n.as_bytes()))) {
             let parsed = super::prism::parse_silent(text);
@@ -186,7 +189,7 @@ pub(super) fn prepare<V: crate::vfs::Vfs + ?Sized>(vfs: &V, dirs: &[std::path::P
             let mut changed = QualifiedMutations(Vec::new());
             ruby_prism::Visit::visit(&mut changed, &root);
             for path in changed.0 {
-                if let Some((w, _)) = written(&path) {
+                for (w, _) in written(&path) {
                     table.insert(w, None);
                 }
             }
@@ -205,7 +208,7 @@ pub(super) fn prepare<V: crate::vfs::Vfs + ?Sized>(vfs: &V, dirs: &[std::path::P
                     ruby_prism::Visit::visit(&mut mutated, stmt);
                 }
                 for name in &mutated.names {
-                    if let Some((w, _)) = written(&format!("{owner}::{name}")) {
+                    for (w, _) in written(&format!("{owner}::{name}")) {
                         table.insert(w, None);
                     }
                 }
@@ -213,12 +216,13 @@ pub(super) fn prepare<V: crate::vfs::Vfs + ?Sized>(vfs: &V, dirs: &[std::path::P
                 for stmt in &statements {
                     let Some(write) = stmt.as_constant_write_node() else { continue };
                     let name = constant_id_str(&write.name());
-                    let Some((w, exact)) = written(&format!("{owner}::{name}")) else { continue };
-                    let entries = if exact { consts.map.get(name).cloned() } else { None };
-                    match table.get_mut(&w) {
-                        Some(e) => *e = None,
-                        None => {
-                            table.insert(w, entries);
+                    for (w, exact) in written(&format!("{owner}::{name}")) {
+                        let entries = if exact { consts.map.get(name).cloned() } else { None };
+                        match table.get_mut(&w) {
+                            Some(e) => *e = None,
+                            None => {
+                                table.insert(w, entries);
+                            }
                         }
                     }
                 }

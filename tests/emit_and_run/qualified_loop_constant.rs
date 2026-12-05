@@ -26,3 +26,12 @@ fn a_constant_changed_elsewhere_is_not_unrolled() {
         assert!(errors.iter().any(|e| e.contains("runtime-defined method")), "{list}: {errors:#?}");
     }
 }
+
+/// With a loop over the nested path too, that loop unrolls and the top-level one reads neither body, whichever path is matched first.
+#[test]
+fn a_loop_over_the_nested_path_does_not_unroll_the_top_level_one() {
+    let list = "class StatusList\n  STATUSES = %i[pending failed]\nend\n\nmodule Nested\n  class StatusList\n    STATUSES = %i[pending]\n  end\nend\n";
+    let nested = "module Nested\n  class Proxy\n    attr_accessor :status\n\n    Nested::StatusList::STATUSES.each do |status|\n      define_method \"#{status}?\" do\n        self.status == status\n      end\n    end\n  end\nend\n";
+    let (_emitted, errors) = app(list).write("app/models/nested/proxy.rb", nested).emit(BuildTarget::Spinel);
+    assert_eq!(errors.iter().filter(|e| e.contains("runtime-defined method")).count(), 1, "{errors:#?}");
+}
