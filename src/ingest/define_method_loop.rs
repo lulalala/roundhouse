@@ -134,6 +134,84 @@ thread_local! {
     /// The enclosing bodies' tables, innermost last: a `class << self` or
     /// an `included do` body reads its module's constants lexically.
     static SCOPES: RefCell<Vec<ConstTable>> = const { RefCell::new(Vec::new()) };
+    /// The literal constants another class body assigns, by qualified path (`ActiveJob::JobsRelation::STATUSES`),
+    /// for a loop that names one by that path: `None` where two bodies assign the path.
+    static QUALIFIED: RefCell<HashMap<String, Option<Entries>>> = RefCell::new(HashMap::default());
+}
+
+/// Reads the literal constants the loops under `dirs` name by a qualified path, from whichever file assigns them.
+pub(super) fn prepare<V: crate::vfs::Vfs + ?Sized>(vfs: &V, dirs: &[std::path::PathBuf]) {
+    let mut files: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
+    for dir in dirs {
+        if !vfs.is_dir(dir) {
+            continue;
+        }
+        let Ok(paths) = super::app::read_rb_files(vfs, dir) else { continue };
+        files.extend(paths.into_iter().filter_map(|p| vfs.read(&p).ok().map(|text| (p, text))));
+    }
+    let has = |text: &[u8], needle: &[u8]| text.windows(needle.len()).any(|w| w == needle);
+    // Only paths a loop reads: the rest of the tree is not parsed twice.
+    let mut wanted: HashSet<String> = HashSet::default();
+    for (_, text) in files.iter().filter(|(_, t)| has(t, b"define_method") && has(t, b"::")) {
+        let parsed = super::prism::parse_silent(text);
+        let mut loops = QualifiedLoops(&mut wanted);
+        ruby_prism::Visit::visit(&mut loops, &parsed.node());
+    }
+    let mut table: HashMap<String, Option<Entries>> = HashMap::default();
+    if !wanted.is_empty() {
+        let names: HashSet<String> = wanted.iter().filter_map(|p| p.rsplit("::").next().map(str::to_string)).collect();
+        for (_, text) in files.iter().filter(|(_, t)| names.iter().any(|n| has(t, n.as_bytes()))) {
+            let parsed = super::prism::parse_silent(text);
+            let root = parsed.node();
+            let bodies = super::util::find_all_classes_with_scope(&root)
+                .into_iter()
+                .filter_map(|(scope, c)| Some((scope, super::util::constant_path_of(&c.constant_path())?, c.body()?)))
+                .chain(super::util::find_all_module_declarations_with_scope(&root).into_iter().filter_map(|(scope, m)| {
+                    Some((scope, super::util::constant_path_of(&m.constant_path())?, m.body()?))
+                }));
+            for (scope, path, body) in bodies {
+                let owner: Vec<String> = scope.into_iter().chain(path).collect();
+                let consts = ConstTable::of(&ClassId(Symbol::from(owner.join("::"))), &flatten_statements(body));
+                for (name, entries) in consts.map {
+                    let full = format!("{}::{name}", owner.join("::"));
+                    if wanted.contains(&full) {
+                        table.entry(full).and_modify(|e| *e = None).or_insert(Some(entries));
+                    }
+                }
+            }
+        }
+    }
+    QUALIFIED.with(|q| *q.borrow_mut() = table);
+}
+
+/// The qualified constant paths `X::Y.each do … define_method … end` loops read.
+struct QualifiedLoops<'a>(&'a mut HashSet<String>);
+
+impl<'pr> ruby_prism::Visit<'pr> for QualifiedLoops<'_> {
+    fn visit_call_node(&mut self, node: &CallNode<'pr>) {
+        if constant_id_str(&node.name()) == "each"
+            && let Some(path) = node.receiver().and_then(|r| written_path(&r))
+        {
+            self.0.insert(path.join("::"));
+        }
+        ruby_prism::visit_call_node(self, node);
+    }
+}
+
+/// `A::B::C` as written, every segment a constant: not `self.class::C`, whose owner only the run time knows.
+fn written_path(node: &Node<'_>) -> Option<Vec<String>> {
+    let path = node.as_constant_path_node()?;
+    let mut out = match path.parent() {
+        None => Vec::new(),
+        Some(parent) if parent.as_constant_read_node().is_some() => vec![constant_id_str(&parent.as_constant_read_node()?.name()).to_string()],
+        Some(parent) => written_path(&parent)?,
+    };
+    out.push(constant_id_str(&path.name()?).to_string());
+    Some(out)
+}
+
+fn qualified_lookup(path: &str) -> Option<Entries> {
+    QUALIFIED.with(|q| q.borrow().get(path).cloned().flatten())
 }
 
 /// Keeps `table` in scope until dropped.
@@ -219,7 +297,7 @@ struct Plan<'pr> {
     /// The constant as written, read back where the loop reads it (its
     /// span is a source reference the resolver knows). `None` for a
     /// literal Array written in place.
-    constant: Option<(String, Span)>,
+    constant: Option<(Vec<String>, Span)>,
     entries: Entries,
     key_param: String,
     value_param: Option<String>,
@@ -265,7 +343,10 @@ fn plan<'pr>(stmt: &Node<'pr>, file: &str, named: &HashSet<String>, allow_macros
     let (constant, entries) = if let Some(read) = recv.as_constant_read_node() {
         let name = constant_id_str(&read.name()).to_string();
         let (_, entries) = lookup(&name)?;
-        (Some((name, node_span(&recv, file))), entries)
+        (Some((vec![name], node_span(&recv, file))), entries)
+    } else if let Some(path) = written_path(&recv) {
+        let entries = qualified_lookup(&path.join("::"))?;
+        (Some((path, node_span(&recv, file))), entries)
     } else {
         (None, Entries::Array(literal_entries(&recv).and_then(|e| match e {
             Entries::Array(keys) => Some(keys),
@@ -777,7 +858,7 @@ fn substitute(expr: &mut Expr, plan: &Plan<'_>, key: &Key) {
             // The constant read where the loop reads it: its span is a
             // source reference, so it resolves (and a concern splice
             // qualifies it) as the loop's own receiver does.
-            let recv = Expr::new(*constant_span, ExprNode::Const { path: vec![Symbol::from(constant.as_str())] });
+            let recv = Expr::new(*constant_span, ExprNode::Const { path: constant.iter().map(|s| Symbol::from(s.as_str())).collect() });
             *expr = Expr::new(
                 span,
                 ExprNode::Send { recv: Some(recv), method: Symbol::from("fetch"), args: vec![key.expr(span)], block: None, parenthesized: true },
