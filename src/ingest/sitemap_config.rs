@@ -25,8 +25,9 @@
 //! ```
 //!
 //! The block takes the LinkSet the gem yields under `yield_sitemap` (its
-//! documented form), and each bare `add` and `sitemap` in it is sent to
-//! that LinkSet, so neither tree needs `instance_eval`. The edits stay
+//! documented form), `SitemapGenerator::Sitemap` itself, and each bare `add`
+//! and `sitemap` in it is sent to that constant, so neither tree needs
+//! `instance_eval`. The edits stay
 //! inside each line, so the file's line numbers stand.
 //!
 //! What this does not carry is reported at the call and left as written:
@@ -49,6 +50,9 @@ const SETTERS: &[&str] = &[
     "compress", "include_root", "max_sitemap_links", "verbose", "yield_sitemap",
 ];
 const LINK_OPTIONS: &[&str] = &["priority", "changefreq", "lastmod", "expires", "host"];
+/// What `create` yields under `yield_sitemap`, its receiver: sent to by name, not through the block's parameter, whose
+/// untyped `add` would reach every class's `add` and carry the link options into its parameters.
+const LINK_SET: &str = "SitemapGenerator::Sitemap";
 
 /// Compiles `config/sitemap.rb` into `SitemapGenerator::Interpreter` when the app locks sitemap_generator.
 pub(super) fn ingest(app: &mut App, source: &str, path: &str) {
@@ -169,14 +173,14 @@ fn rewrite(source: &str) -> (String, Vec<(u32, u32, String)>) {
                     "add" => {
                         self.check_link_options(node);
                         if let Some(message) = node.message_loc() {
-                            self.edits.push((message.start_offset(), message.start_offset(), format!("{}.", self.param)));
+                            self.edits.push((message.start_offset(), message.start_offset(), format!("{LINK_SET}.")));
                         }
                     }
                     "sitemap" if node.arguments().is_none() && node.block().is_none() => {
                         if let Some(message) = node.message_loc() {
                             // (`sitemap()` too: its parentheses would call the parameter)
                             let end = node.closing_loc().map_or(message.end_offset(), |close| close.end_offset());
-                            self.edits.push((message.start_offset(), end, self.param.clone()));
+                            self.edits.push((message.start_offset(), end, LINK_SET.to_string()));
                         }
                     }
                     "group" | "add_to_index" => {
@@ -244,7 +248,7 @@ mod tests {
         assert!(gaps.is_empty(), "{gaps:?}");
         assert_eq!(
             text,
-            "SitemapGenerator::Sitemap.default_host = \"https://x.y\"\nSitemapGenerator::Sitemap.create(yield_sitemap: true) do |__sitemap|\n  __sitemap.add recent_path, priority: 1\n  Story.find_each do |s|\n    __sitemap.add Routes.title_path(s), lastmod: s.created_at\n  end\nend\n"
+            "SitemapGenerator::Sitemap.default_host = \"https://x.y\"\nSitemapGenerator::Sitemap.create(yield_sitemap: true) do |__sitemap|\n  SitemapGenerator::Sitemap.add recent_path, priority: 1\n  Story.find_each do |s|\n    SitemapGenerator::Sitemap.add Routes.title_path(s), lastmod: s.created_at\n  end\nend\n"
         );
     }
 
@@ -255,7 +259,7 @@ mod tests {
         assert!(gaps.is_empty(), "{gaps:?}");
         assert_eq!(
             text,
-            "__sitemap = \"/archive\"\nSitemapGenerator::Sitemap.create(yield_sitemap: true) do |__sitemap_|\n  __sitemap_.add __sitemap, host: __sitemap_.default_host\nend\n"
+            "__sitemap = \"/archive\"\nSitemapGenerator::Sitemap.create(yield_sitemap: true) do |__sitemap_|\n  SitemapGenerator::Sitemap.add __sitemap, host: SitemapGenerator::Sitemap.default_host\nend\n"
         );
     }
 
@@ -263,7 +267,7 @@ mod tests {
     fn empty_parentheses_are_kept_apart_from_the_rewrite() {
         let src = "SitemapGenerator::Sitemap.create() do\n  add \"/a\", host: sitemap().default_host\nend\n";
         let (text, _) = rewrite(src);
-        assert_eq!(text, "SitemapGenerator::Sitemap.create(yield_sitemap: true) do |__sitemap|\n  __sitemap.add \"/a\", host: __sitemap.default_host\nend\n");
+        assert_eq!(text, "SitemapGenerator::Sitemap.create(yield_sitemap: true) do |__sitemap|\n  SitemapGenerator::Sitemap.add \"/a\", host: SitemapGenerator::Sitemap.default_host\nend\n");
     }
 
     #[test]
