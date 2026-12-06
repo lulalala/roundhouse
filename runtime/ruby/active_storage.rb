@@ -350,13 +350,17 @@ module ActiveStorage
       dir = ENV["TMPDIR"].to_s
       dir = "/tmp" if dir.empty?
       path = dir.chomp("/") + "/ActiveStorage-" + Process.pid.to_s + "-" + Process.clock_gettime(Process::CLOCK_MONOTONIC).to_s
-      # Not "w+": an exclusive create, as Tempfile's, cannot open a file someone else put at the path.
-      file = File.open(path, "wx+")
+      # Not "w+" with the umask's mode: Tempfile's exclusive, owner-only create keeps other users of a shared TMPDIR out.
+      file = File.open(path, "wx+", 0o600)
       begin
         yield file
       ensure
-        file.close
-        File.delete(path) if File.exist?(path)
+        # Not one ensure: a close that raises (a full disk's flush) would leave the file behind.
+        begin
+          file.close
+        ensure
+          File.delete(path) if File.exist?(path)
+        end
       end
     end
     private :open_tempfile
