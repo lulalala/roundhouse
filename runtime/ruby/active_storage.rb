@@ -1,5 +1,4 @@
 # frozen_string_literal: true
-require "tempfile"
 # Active Storage — what a `has_one_attached` reader hands back, the
 # blob it points at, and the identity "variant" of that blob.
 #
@@ -346,9 +345,19 @@ module ActiveStorage
             "a video poster needs ffmpeg"
     end
 
-    # Not Tempfile.open: the ports carry only the block form, which removes the file as Rails' close! does.
+    # Not through Tempfile: requiring it compiles the library into every Spinel tree, whose unused IO forwards Spinel refuses.
     def open_tempfile
-      Tempfile.create("ActiveStorage-") { |file| yield file }
+      dir = ENV["TMPDIR"].to_s
+      dir = "/tmp" if dir.empty?
+      path = dir.chomp("/") + "/ActiveStorage-" + Process.pid.to_s + "-" + Process.clock_gettime(Process::CLOCK_MONOTONIC).to_s
+      # Not "w+": an exclusive create, as Tempfile's, cannot open a file someone else put at the path.
+      file = File.open(path, "wx+")
+      begin
+        yield file
+      ensure
+        file.close
+        File.delete(path) if File.exist?(path)
+      end
     end
     private :open_tempfile
 
