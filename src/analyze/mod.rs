@@ -1578,6 +1578,14 @@ impl Analyzer {
             }
         }
 
+        // `version :thumb` in a CarrierWave uploader gives it the reader `image.thumb`, the version's own uploader, which
+        // `lower::mount_uploader` writes after this walk. `or_insert`: an uploader's own `def` of the name keeps its type.
+        for (uploader, versions) in crate::lower::mount_uploader::declared_versions(app) {
+            let info = classes.entry(uploader.clone()).or_default();
+            for name in versions {
+                info.instance_methods.entry(name).or_insert(Ty::Class { id: uploader.clone(), args: vec![].into() });
+            }
+        }
         registry::class_side::mark(&mut classes, app, &catalog_classes);
         for id in &app.current_attribute_classes {
             classes.entry(id.clone()).or_default().is_current_attributes = true;
@@ -14871,6 +14879,7 @@ fn register_mount_uploader(body: &[ModelBodyItem], methods: &mut HashMap<Symbol,
         put(format!("{name}_integrity_error"), Ty::Untyped);
         put(format!("{name}_processing_error"), Ty::Untyped);
         put(format!("{name}_download_error"), Ty::Untyped);
+        put(format!("{name}?"), Ty::Bool);
         put(format!("{name}_changed?"), Ty::Bool);
         put(format!("{name}_was"), Ty::Untyped);
     }

@@ -1326,10 +1326,8 @@ fn report_typescript_enumerable(app: &App, target: BuildTarget) {
 /// Ruby family's emit; no other target carries a class body's own code.
 fn report_replayed_class_bodies(app: &App, target: BuildTarget) {
     let replays = matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Roda | BuildTarget::Futamura);
-    // CarrierWave's `mount_uploader` (`ingest::app_extension_calls`) is the gem's own class method: only a tree that loads the real gem replays it.
-    // Spinel compiles the gem's source, whose `extend`/`included` concern hooks it drops, so the mounted reader and writer would not exist.
-    let loads_gem = matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Roda | BuildTarget::Futamura);
-    if replays && target != BuildTarget::Spinel {
+    report_carrierwave(app, target);
+    if replays {
         return;
     }
     for model in &app.models {
@@ -1342,17 +1340,6 @@ fn report_replayed_class_bodies(app: &App, target: BuildTarget) {
                     _ => "call".to_string(),
                 };
                 if matches!(name.as_str(), "mount_uploader" | "mount_uploaders") {
-                    if !loads_gem {
-                        emit::diagnostics::report_unsupported(
-                            expr.span,
-                            target.as_str(),
-                            "class body",
-                            format!("CarrierWave's `{name}` in the body of `{}` is the gem's own class method, which the {} tree does not carry yet", model.name.0.as_str(), target.as_str()),
-                        );
-                    }
-                    continue;
-                }
-                if replays {
                     continue;
                 }
                 emit::diagnostics::report_unsupported(
@@ -1363,9 +1350,6 @@ fn report_replayed_class_bodies(app: &App, target: BuildTarget) {
                 );
             }
         }
-    }
-    if replays {
-        return;
     }
     for lc in &app.library_classes {
         for expr in lc.calls().filter(|e| e.decisions & crate::expr::REPLAYED_CLASS_BODY != 0) {
@@ -1382,6 +1366,41 @@ fn report_replayed_class_bodies(app: &App, target: BuildTarget) {
                 format!("`{written}` in the body of `{}` runs its own class method as it loads, which the {} emit does not carry", lc.name.0.as_str(), target.as_str()),
             );
         }
+    }
+}
+
+/// CarrierWave, by what each target has behind it. Blog and Futamura keep the app's own Gemfile and call. Spinel carries
+/// a package, over which `lower::mount_uploader` has written the forms it lowers: the calls still here are the ones it
+/// does not, and an uploader's own body is held to what the package runs. No other tree has the gem: the Ruby family's
+/// own ActiveSupport and ActiveRecord do not load beside the real ones carrierwave requires, so there the uploader
+/// class itself is refused too, which would stop the tree from booting.
+fn report_carrierwave(app: &App, target: BuildTarget) {
+    if matches!(target, BuildTarget::Blog | BuildTarget::Futamura) || !app.gem_lock.as_ref().is_some_and(|lock| lock.has("carrierwave")) {
+        return;
+    }
+    for model in &app.models {
+        for item in &model.body {
+            if let crate::dialect::ModelBodyItem::Unknown { expr, .. } = item
+                && expr.decisions & crate::expr::REPLAYED_CLASS_BODY != 0
+                && let crate::expr::ExprNode::Send { method, .. } = &*expr.node
+                && matches!(method.as_str(), "mount_uploader" | "mount_uploaders")
+            {
+                emit::diagnostics::report_unsupported(
+                    expr.span,
+                    target.as_str(),
+                    "class body",
+                    format!("CarrierWave's `{}` in the body of `{}`, as written here, is the gem's own class method, which the {} tree does not carry", method.as_str(), model.name.0.as_str(), target.as_str()),
+                );
+            }
+        }
+    }
+    let refusals = if target == BuildTarget::Spinel {
+        crate::lower::mount_uploader::uploader_refusals(app)
+    } else {
+        crate::lower::mount_uploader::unloadable_uploaders(app)
+    };
+    for (span, why) in refusals {
+        emit::diagnostics::report_unsupported(span, target.as_str(), "carrierwave", why);
     }
 }
 

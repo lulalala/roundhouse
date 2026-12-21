@@ -25,10 +25,10 @@ use crate::dialect::{MethodReceiver, ModelBodyItem};
 use crate::expr::ExprNode;
 
 /// CarrierWave's `mount_uploader :image, ImageUploader` in a model body: the gem's own class method, which defines the
-/// uploader's readers, writers and callbacks as the class loads. The Ruby family loads the real gem, so it replays the
-/// call where the source has it; `analyze::register_mount_uploader` types what it defines. Only where the lockfile
-/// resolves `carrierwave`, so the call is the gem's and not an app method of the same name. Other targets refuse it as
-/// any replayed class-body call.
+/// uploader's readers, writers and callbacks as the class loads. Marked so each target says what it does with the
+/// call (`project::report_carrierwave`): `lower::mount_uploader` writes it out on Spinel, the source-keeping targets
+/// replay it, the others refuse it; `analyze::register_mount_uploader` types what it defines. Only where the lockfile
+/// resolves `carrierwave`, so the call is the gem's and not an app method of the same name.
 fn mark_mount_uploader(app: &mut App) {
     if !app.gem_lock.as_ref().is_some_and(|lock| lock.has("carrierwave")) {
         return;
