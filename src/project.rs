@@ -1325,7 +1325,11 @@ fn report_typescript_enumerable(app: &App, target: BuildTarget) {
 /// module's methods (`ingest::app_extension_calls`) are replayed by the
 /// Ruby family's emit; no other target carries a class body's own code.
 fn report_replayed_class_bodies(app: &App, target: BuildTarget) {
-    if matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Roda | BuildTarget::Futamura) {
+    let replays = matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Spinel | BuildTarget::Roda | BuildTarget::Futamura);
+    // CarrierWave's `mount_uploader` (`ingest::app_extension_calls`) is the gem's own class method: only a tree that loads the real gem replays it.
+    // Spinel compiles the gem's source, whose `extend`/`included` concern hooks it drops, so the mounted reader and writer would not exist.
+    let loads_gem = matches!(target, BuildTarget::Blog | BuildTarget::Ruby | BuildTarget::Jruby | BuildTarget::Roda | BuildTarget::Futamura);
+    if replays && target != BuildTarget::Spinel {
         return;
     }
     for model in &app.models {
@@ -1337,6 +1341,20 @@ fn report_replayed_class_bodies(app: &App, target: BuildTarget) {
                     crate::expr::ExprNode::Send { method, .. } => method.as_str().to_string(),
                     _ => "call".to_string(),
                 };
+                if matches!(name.as_str(), "mount_uploader" | "mount_uploaders") {
+                    if !loads_gem {
+                        emit::diagnostics::report_unsupported(
+                            expr.span,
+                            target.as_str(),
+                            "class body",
+                            format!("CarrierWave's `{name}` in the body of `{}` is the gem's own class method, which the {} tree does not carry yet", model.name.0.as_str(), target.as_str()),
+                        );
+                    }
+                    continue;
+                }
+                if replays {
+                    continue;
+                }
                 emit::diagnostics::report_unsupported(
                     expr.span,
                     target.as_str(),
@@ -1345,6 +1363,9 @@ fn report_replayed_class_bodies(app: &App, target: BuildTarget) {
                 );
             }
         }
+    }
+    if replays {
+        return;
     }
     for lc in &app.library_classes {
         for expr in lc.calls().filter(|e| e.decisions & crate::expr::REPLAYED_CLASS_BODY != 0) {
