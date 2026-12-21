@@ -14215,6 +14215,13 @@ fn apply_gem_packages(files: &mut Vec<(String, String)>, app: &App) -> Result<()
         // Not `walk_partitioned`'s sig/ split: spin_shape moves sidecars beside their .rb anyway, and the assets must ship too.
         crate::runtime_files::walk_into(&dir, &format!("{dir}/"), files)?;
         boot_lines.push_str(&format!("require_relative \"{dir}/{}\"\n", package.entry));
+        // A file of the package an app's own code asks for by name: not loaded otherwise, as Spinel refuses what it
+        // calls (a `Vips::Image` in a program with no vips package) whether or not anything reaches it.
+        for (text, entry) in package.conditional_entries {
+            if files.iter().any(|(p, c)| p.starts_with("app/") && p.ends_with(".rb") && c.contains(text)) {
+                boot_lines.push_str(&format!("require_relative \"{dir}/{entry}\"\n"));
+            }
+        }
         let settings: Vec<&str> = app
             .gem_package_settings
             .iter()

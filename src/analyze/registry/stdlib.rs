@@ -1270,6 +1270,10 @@ pub(in crate::analyze) fn register(classes: &mut HashMap<ClassId, ClassInfo>) {
         // long to encode. rqrcode_core's classes on the ruby family, the
         // spinel-rqrcode package's (same names, same raise) on spinel.
         "RQRCodeCore::QRCodeRunTimeError", "RQRCodeCore::QRCodeArgumentError",
+        // A CarrierWave uploader's own processor raises `ProcessingError`, and an app rescues the rest: the package's on
+        // spinel (`runtime/gems/carrierwave`), the only compiled tree that has them.
+        "CarrierWave::UploadError", "CarrierWave::IntegrityError", "CarrierWave::ProcessingError",
+        "CarrierWave::InvalidParameter", "CarrierWave::FormNotMultipart",
         // `rescue WebAuthn::Error` around a passkey registration or sign-in:
         // the webauthn gem's errors on the ruby family, the spinel-webauthn
         // package's (same names, same raises) on spinel.
